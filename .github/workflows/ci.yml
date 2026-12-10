@@ -124,7 +124,7 @@ jobs:
       - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests --no-default-features
 
   lint:
-    name: fmt and clippy
+    name: fmt, clippy, and docs
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -133,37 +133,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
-      - run: cargo fmt --check
-      - name: cargo clippy (default features)
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: cargo clippy (signer without threads)
-        run: cargo clippy --locked --all-targets --no-default-features --features signing -- -D warnings
-      - name: cargo clippy (verifier only)
-        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
-      - name: cargo fmt (fuzz harness)
-        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
-      - name: cargo clippy (fuzz harness, default features)
-        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
-      - name: cargo clippy (fuzz harness, signer without threads)
-        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets --no-default-features --features signing -- -D warnings
-      - name: cargo clippy (fuzz harness, verifier only)
-        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets --no-default-features -- -D warnings
-      - name: Python syntax check (fuzz driver)
-        run: python3 -m py_compile fuzz/diff.py
-
-  docs:
-    name: docs
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-      - run: cargo doc --locked --no-deps --document-private-items
-      - run: cargo doc --locked --no-deps --document-private-items --no-default-features
+      - run: make lint
 
   no-std:
     name: no_std and WebAssembly builds
@@ -237,33 +207,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Clone ethereum/lean-sphincs (latest main)
-        run: |
-          git clone --depth 1 --branch main https://github.com/ethereum/lean-sphincs.git "$RUNNER_TEMP/lean-sphincs"
-          git -C "$RUNNER_TEMP/lean-sphincs" log -1 --oneline
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - name: Build fuzz oracles (release)
-        run: |
-          cargo build --manifest-path fuzz/Cargo.toml --locked --release --target-dir fuzz/target/std
-          cargo build --manifest-path fuzz/Cargo.toml --locked --release --no-default-features --features signing --target-dir fuzz/target/signing
-          cargo build --manifest-path fuzz/Cargo.toml --locked --release --no-default-features --target-dir fuzz/target/verifier
-      - name: Install pycryptodome in a venv
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check pycryptodome
       - name: Differential fuzz against evm/sphincs.py
         env:
           FUZZ_SEED: ${{ inputs.fuzz_seed }}
-        run: |
-          seed_args=()
-          if [ -n "$FUZZ_SEED" ]; then
-            seed_args=(--seed "$FUZZ_SEED")
-          fi
-          "$RUNNER_TEMP/venv/bin/python" fuzz/diff.py \
-            --spec-dir "$RUNNER_TEMP/lean-sphincs" \
-            --rust-std fuzz/target/std/release/leansphincs-diff \
-            --rust-signing fuzz/target/signing/release/leansphincs-diff \
-            --rust-verifier fuzz/target/verifier/release/leansphincs-diff \
-            "${seed_args[@]}"
+        run: make fuzz

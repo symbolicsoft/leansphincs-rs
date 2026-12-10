@@ -49,5 +49,5 @@ fuzz:
 		--rust-std fuzz/target/std/release/leansphincs-diff \
 		--rust-signing fuzz/target/signing/release/leansphincs-diff \
 		--rust-verifier fuzz/target/verifier/release/leansphincs-diff \
-		$(if $(FUZZ_SEED),--seed "$(FUZZ_SEED)") \
+		$(if $(strip $(FUZZ_SEED)),--seed "$(strip $(FUZZ_SEED))") \
 		$(FUZZ_ARGS)
