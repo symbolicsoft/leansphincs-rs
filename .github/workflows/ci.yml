@@ -1,0 +1,214 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays, 04:23 UTC: new compilers, lints and advisories arrive without a commit.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per pull request, so a new push cancels the run it supersedes. One group per commit
+  # otherwise, so every pushed commit is tested to the end (a shared group would drop queued runs).
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Must equal `rust-version` in Cargo.toml; the `package` job checks that it does.
+  MSRV: "1.90"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.toolchain }})
+    runs-on: ${{ matrix.os }}
+    # A broken search in the signer loops for 2^32 attempts instead of failing.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        toolchain: [msrv, stable]
+        include:
+          - os: ubuntu-latest
+            toolchain: beta
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain == 'msrv' && env.MSRV || matrix.toolchain }}
+      - name: Test (default features)
+        run: cargo test --locked
+      - name: Test (signer without threads)
+        run: cargo test --locked --no-default-features --features signing
+      - name: Test (verifier only)
+        run: cargo test --locked --no-default-features
+      - name: Test (Automated profile)
+        run: cargo test --locked -- --ignored
+      # Release builds differ from test builds (no overflow checks, no debug assertions), and only
+      # timing shows a slow permutation. The numbers are logged, not checked: runners are too noisy.
+      - name: Timing example (release)
+        run: cargo run --locked --release --example timing
+      - name: Timing example (release, single-threaded)
+        run: cargo run --locked --release --example timing --no-default-features --features signing
+
+  # The batched permutation is auto-vectorized, so the instruction set changes the code that runs:
+  # AVX2 or AVX-512 on x86_64, SHA3 on Apple Silicon.
+  test-native:
+    name: test (${{ matrix.os }}, native CPU features)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      RUSTFLAGS: -C target-cpu=native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo test --locked
+      - run: cargo test --locked -- --ignored
+      - run: cargo run --locked --release --example timing
+
+  # `usize` is 32 bits here: indices, shifts and the casts in `adrs` must still be right.
+  test-32-bit:
+    name: test (32-bit, i686)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install --yes gcc-multilib
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: i686-unknown-linux-gnu
+      - run: cargo test --locked --target i686-unknown-linux-gnu
+      - run: cargo test --locked --target i686-unknown-linux-gnu --no-default-features --features signing
+      - run: cargo test --locked --target i686-unknown-linux-gnu --no-default-features
+
+  # Lanes are little-endian whatever the machine: s390x, emulated by QEMU, would show a slip.
+  test-big-endian:
+    name: test (big-endian, s390x under QEMU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install --yes gcc-s390x-linux-gnu qemu-user
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: s390x-unknown-linux-gnu
+      # Unit and integration tests only: the doc tests are usage examples, run by the native jobs.
+      - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests
+      - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests --no-default-features --features signing
+      - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests --no-default-features
+
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - name: cargo clippy (default features)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo clippy (signer without threads)
+        run: cargo clippy --locked --all-targets --no-default-features --features signing -- -D warnings
+      - name: cargo clippy (verifier only)
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo doc --locked --no-deps --document-private-items
+      - run: cargo doc --locked --no-deps --document-private-items --no-default-features
+
+  no-std:
+    name: no_std and WebAssembly builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+          targets: thumbv7em-none-eabi, wasm32-unknown-unknown
+      - name: The verifier has no dependencies
+        run: test "$(cargo tree --locked --no-default-features --edges normal --prefix none | wc -l)" -eq 1
+      # A bare-metal target has no `std` to link against by accident.
+      - name: Verifier without std or alloc
+        run: cargo build --locked --target thumbv7em-none-eabi --no-default-features
+      - name: Signer without std
+        run: cargo build --locked --target thumbv7em-none-eabi --no-default-features --features signing
+      - name: WebAssembly
+        run: |
+          cargo build --locked --target wasm32-unknown-unknown
+          cargo build --locked --target wasm32-unknown-unknown --no-default-features --features signing
+          cargo build --locked --target wasm32-unknown-unknown --no-default-features
+
+  minimal-versions:
+    name: test (oldest dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+      - run: cargo +nightly update -Z direct-minimal-versions
+      - run: cargo tree --edges normal
+      - run: cargo test
+      - run: cargo test --no-default-features --features signing
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: MSRV of this workflow equals rust-version in Cargo.toml
+        run: test "$(cargo metadata --locked --no-deps --format-version 1 | jq --raw-output '.packages[0].rust_version')" = "$MSRV"
+      - run: cargo package --locked
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
