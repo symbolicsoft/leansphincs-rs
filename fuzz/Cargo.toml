@@ -1,0 +1,34 @@
+[package]
+name = "leansphincs-diff"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace]
+
+[features]
+default = ["std"]
+std = ["signing", "leansphincs/std"]
+signing = ["leansphincs/signing"]
+
+[dependencies]
+leansphincs = { path = "..", default-features = false }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+non_ascii_idents = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unnameable_types = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"

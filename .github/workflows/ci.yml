@@ -7,6 +7,11 @@ on:
     # Mondays, 04:23 UTC: new compilers, lints and advisories arrive without a commit.
     - cron: "23 4 * * 1"
   workflow_dispatch:
+    inputs:
+      fuzz_seed:
+        description: "Hex seed for the differential fuzz job (empty = random)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -135,6 +140,16 @@ jobs:
         run: cargo clippy --locked --all-targets --no-default-features --features signing -- -D warnings
       - name: cargo clippy (verifier only)
         run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - name: cargo fmt (fuzz harness)
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - name: cargo clippy (fuzz harness, default features)
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
+      - name: cargo clippy (fuzz harness, signer without threads)
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets --no-default-features --features signing -- -D warnings
+      - name: cargo clippy (fuzz harness, verifier only)
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets --no-default-features -- -D warnings
+      - name: Python syntax check (fuzz driver)
+        run: python3 -m py_compile fuzz/diff.py
 
   docs:
     name: docs
@@ -212,3 +227,43 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans licenses sources
+
+  # Differential fuzz against the latest `main` of `ethereum/lean-sphincs` (`evm/sphincs.py`):
+  # checks random Standard and Automated keygen, signing, determinism, and valid/tampered verifies
+  # byte for byte across all three feature builds, and catches upstream spec drift immediately.
+  differential-fuzz:
+    name: differential fuzz (ethereum/lean-sphincs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Clone ethereum/lean-sphincs (latest main)
+        run: |
+          git clone --depth 1 --branch main https://github.com/ethereum/lean-sphincs.git "$RUNNER_TEMP/lean-sphincs"
+          git -C "$RUNNER_TEMP/lean-sphincs" log -1 --oneline
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Build fuzz oracles (release)
+        run: |
+          cargo build --manifest-path fuzz/Cargo.toml --locked --release --target-dir fuzz/target/std
+          cargo build --manifest-path fuzz/Cargo.toml --locked --release --no-default-features --features signing --target-dir fuzz/target/signing
+          cargo build --manifest-path fuzz/Cargo.toml --locked --release --no-default-features --target-dir fuzz/target/verifier
+      - name: Install pycryptodome in a venv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check pycryptodome
+      - name: Differential fuzz against evm/sphincs.py
+        env:
+          FUZZ_SEED: ${{ inputs.fuzz_seed }}
+        run: |
+          seed_args=()
+          if [ -n "$FUZZ_SEED" ]; then
+            seed_args=(--seed "$FUZZ_SEED")
+          fi
+          "$RUNNER_TEMP/venv/bin/python" fuzz/diff.py \
+            --spec-dir "$RUNNER_TEMP/lean-sphincs" \
+            --rust-std fuzz/target/std/release/leansphincs-diff \
+            --rust-signing fuzz/target/signing/release/leansphincs-diff \
+            --rust-verifier fuzz/target/verifier/release/leansphincs-diff \
+            "${seed_args[@]}"
