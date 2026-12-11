@@ -1,4 +1,4 @@
-use crate::keccak::keccak256;
+use crate::keccak::keccak256_th;
 use crate::params::N;
 
 pub type Hash = [u8; N];
@@ -23,19 +23,39 @@ pub const KEYS: u8 = 9;
     clippy::cast_possible_truncation,
     reason = "matches truncating big-endian encoding (`be`) in the specification"
 )]
-pub fn adrs(layer: usize, tree: usize, typ: u8, keypair: usize, word2: usize, word3: usize) -> Adrs {
-    let mut adrs = [0; 22];
-    adrs[0] = layer as u8;
-    adrs[1..9].copy_from_slice(&(tree as u64).to_be_bytes());
-    adrs[9] = typ;
-    for (bytes, word) in adrs[10..].as_chunks_mut().0.iter_mut().zip([keypair, word2, word3]) {
-        *bytes = (word as u32).to_be_bytes();
-    }
-    adrs
+pub const fn adrs(layer: usize, tree: usize, typ: u8, keypair: usize, word2: usize, word3: usize) -> Adrs {
+    let [t0, t1, t2, t3, t4, t5, t6, t7] = (tree as u64).to_be_bytes();
+    let [k0, k1, k2, k3] = (keypair as u32).to_be_bytes();
+    let [a0, a1, a2, a3] = (word2 as u32).to_be_bytes();
+    let [b0, b1, b2, b3] = (word3 as u32).to_be_bytes();
+    [
+        layer as u8,
+        t0,
+        t1,
+        t2,
+        t3,
+        t4,
+        t5,
+        t6,
+        t7,
+        typ,
+        k0,
+        k1,
+        k2,
+        k3,
+        a0,
+        a1,
+        a2,
+        a3,
+        b0,
+        b1,
+        b2,
+        b3,
+    ]
 }
 
 pub fn th(p: &Hash, adrs: &Adrs, x: &[u8]) -> Hash {
-    keccak256(&[p, adrs, x])
+    keccak256_th(p, adrs, x)
 }
 
 #[cfg(feature = "signing")]
@@ -53,11 +73,11 @@ pub struct Position<'a> {
 }
 
 impl Position<'_> {
-    pub fn adrs(&self, typ: u8, word2: usize, word3: usize) -> Adrs {
+    pub const fn adrs(self, typ: u8, word2: usize, word3: usize) -> Adrs {
         adrs(self.layer, self.tree, typ, self.leaf, word2, word3)
     }
 
-    pub fn th(&self, typ: u8, word2: usize, word3: usize, x: &[u8]) -> Hash {
+    pub fn th(self, typ: u8, word2: usize, word3: usize, x: &[u8]) -> Hash {
         th(self.p, &self.adrs(typ, word2, word3), x)
     }
 }

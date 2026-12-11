@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/symbolicsoft/leansphincs-rs"
 keywords = ["signature", "post-quantum", "hash-based", "sphincs", "ethereum"]
 categories = ["cryptography", "no-std", "no-std::no-alloc"]
-exclude = ["CLAUDE.md", "AGENTS.md", "Makefile", "fuzz"]
+exclude = ["CLAUDE.md", "AGENTS.md", "Makefile", "fuzz", "proof"]
 
 [features]
 default = ["std"]

@@ -8,7 +8,7 @@ use crate::hash::{
     Adrs, CHAIN, ENCODING, FORS_PRF, FORS_ROOTS, FORS_TREE, Hash, KEYS, Position, SURROGATE, TREE, WOTS_PK, WOTS_PRF,
     adrs, th, th_batch,
 };
-use crate::keccak::{BATCH, keccak256, keccak256_batch3, shake256};
+use crate::keccak::{BATCH, keccak256_batch3, keccak256_prf, shake256_3, shake256_keys};
 use crate::params::{
     A, ATTEMPTS, FORS_LEN, FRAME, K, LAYERS, MESSAGE_LEN, N, OPENING_LEN, SEED_LEN, SIGNATURE_LEN, TAG, V, W, WOTS_LEN,
 };
@@ -52,7 +52,7 @@ impl Profile {
 }
 
 fn secrets(p: &Hash, seed: &Seed, adrs: &Adrs, out: &mut [Hash]) {
-    shake256(&[p, adrs, seed], out.as_flattened_mut());
+    shake256_3(p, adrs, seed, out.as_flattened_mut());
 }
 
 // Trees of height `h` use a 1-indexed heap of `2^(h + 1)` hashes: root at 1, node `i` at height
@@ -225,10 +225,7 @@ impl SigningKey {
         let b = profile.kept_height();
         let mut derived = [0; N + 32];
         #[allow(clippy::cast_possible_truncation, reason = "`b` is 10 or 18")]
-        shake256(
-            &[TAG, &[0; 6], &[b as u8], &adrs(0, 0, KEYS, 0, 0, 0), seed],
-            &mut derived,
-        );
+        shake256_keys(TAG, b as u8, &adrs(0, 0, KEYS, 0, 0, 0), seed, &mut derived);
         let p: Hash = core::array::from_fn(|i| derived[i]);
         let prf = core::array::from_fn(|i| derived[N + i]);
         derived.zeroize();
@@ -236,9 +233,8 @@ impl SigningKey {
         let kept = wots_tree(&p, seed, 2, 0, b, threads::available());
         let mut surrogates = vec![[0; N]; LAYERS[2] - b];
         secrets(&p, seed, &adrs(2, 0, SURROGATE, 0, 0, 0), &mut surrogates);
-        let node = tree_node(&p, 2, 0);
         let root = (surrogates.iter().zip(b + 1..)).fold(kept[1], |root, (surrogate, z)| {
-            node(z, 0, [root, *surrogate].as_flattened())
+            tree_node(&p, 2, 0, z, 0, [root, *surrogate].as_flattened())
         });
 
         Self {
@@ -278,7 +274,7 @@ impl SigningKey {
         let (p, root) = (&self.public.p, &self.public.root);
         let mut sig = [0; SIGNATURE_LEN];
 
-        let mut r: Hash = keccak256(&[&self.prf, p, FRAME, message]);
+        let mut r: Hash = keccak256_prf(&self.prf, p, &FRAME, message);
         let (index, indices) = (0..ATTEMPTS).find_map(|_| {
             let (index, indices) = digest(&r, p, root, message);
             let kept = position(p, index, 2).leaf < (1 << self.profile.kept_height());

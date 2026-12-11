@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "leansphincs",
+    "edition": "2024",
+    "source_files": ["lib.rs", "params.rs", "hash.rs", "keccak.rs", "verify.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "hash::adrs",
+      "hash::Position::<'_>::adrs",
+      "verify::position_coords",
+      "verify::position"
+    ]
+  },
+  "proof": {
+    "source_root": "../..",
+    "sources": [
+      { "module": "Spec.Model", "path": "Spec/Model.lean", "role": "specification" },
+      { "module": "Spec", "path": "units/address/Spec.lean", "role": "specification" },
+      { "module": "Proof.Common", "path": "Proof/Common.lean", "role": "proof" },
+      { "module": "Proof", "path": "units/address/Proof.lean", "role": "proof" }
+    ]
+  }
+}

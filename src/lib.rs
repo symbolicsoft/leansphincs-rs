@@ -1,12 +1,16 @@
-// The README doc test constructs a SigningKey, so only include it with `signing`.
-#![cfg_attr(feature = "signing", doc = include_str!("../README.md"))]
-#![cfg_attr(
-    not(feature = "signing"),
-    doc = "Verifier for the leanSPHINCS stateless hash-based signature scheme. Enable the `signing` feature for key generation and signing."
-)]
+//! A Rust implementation of leanSPHINCS, a stateless hash-based signature scheme for Ethereum,
+//! specified and proved secure in Lean 4 in `ethereum/lean-sphincs`.
+//!
+//! Verification (`default-features = false`) is `no_std`, has no dependencies, and does not
+//! allocate. Enabling `signing` adds key generation and signing (requiring `alloc` and `zeroize`);
+//! enabling `std` parallelizes key generation across CPU cores.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+#[cfg(all(doctest, feature = "signing"))]
+#[doc = include_str!("../README.md")]
+mod readme {}
 
 #[cfg(feature = "signing")]
 extern crate alloc;

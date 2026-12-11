@@ -1,6 +1,11 @@
+use crate::hash::{Adrs, Hash};
+use crate::params::{MESSAGE_LEN, N};
+
 const RATE: usize = 136;
+#[cfg(feature = "signing")]
 const RATE_LANES: usize = RATE / 8;
 
+#[cfg(feature = "signing")]
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal, reason = "standard 16-hex-digit Keccak round constant notation")]
 const RC: [u64; 24] = [
@@ -12,181 +17,484 @@ const RC: [u64; 24] = [
     0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
 ];
 
-type State = [u64; 25];
+pub type State = [u64; 25];
 
-// Kept out-of-line with `&RC` and in-place ρ/π/χ so all 25 lanes stay in registers.
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    clippy::match_same_arms,
+    clippy::unreadable_literal,
+    reason = "inlined into keccak_f; listed in round order 0..24 to match Keccak.lean in 16-hex-digit notation"
+)]
+pub const fn keccak_rc(round: usize) -> u64 {
+    match round {
+        0 => 0x0000000000000001,
+        1 => 0x0000000000008082,
+        2 => 0x800000000000808a,
+        3 => 0x8000000080008000,
+        4 => 0x000000000000808b,
+        5 => 0x0000000080000001,
+        6 => 0x8000000080008081,
+        7 => 0x8000000000008009,
+        8 => 0x000000000000008a,
+        9 => 0x0000000000000088,
+        10 => 0x0000000080008009,
+        11 => 0x000000008000000a,
+        12 => 0x000000008000808b,
+        13 => 0x800000000000008b,
+        14 => 0x8000000000008089,
+        15 => 0x8000000000008003,
+        16 => 0x8000000000008002,
+        17 => 0x8000000000000080,
+        18 => 0x000000000000800a,
+        19 => 0x800000008000000a,
+        20 => 0x8000000080008081,
+        21 => 0x8000000000008080,
+        22 => 0x0000000080000001,
+        23 => 0x8000000080008008,
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    clippy::manual_rotate,
+    reason = "inlined into keccak_f; explicit shifts match Keccak.lean and stay in pure BinOp MIR for Anneal"
+)]
+pub const fn keccak_theta(s: State) -> State {
+    let [
+        s0,
+        s1,
+        s2,
+        s3,
+        s4,
+        s5,
+        s6,
+        s7,
+        s8,
+        s9,
+        s10,
+        s11,
+        s12,
+        s13,
+        s14,
+        s15,
+        s16,
+        s17,
+        s18,
+        s19,
+        s20,
+        s21,
+        s22,
+        s23,
+        s24,
+    ] = s;
+
+    let c0 = s0 ^ s5 ^ s10 ^ s15 ^ s20;
+    let c1 = s1 ^ s6 ^ s11 ^ s16 ^ s21;
+    let c2 = s2 ^ s7 ^ s12 ^ s17 ^ s22;
+    let c3 = s3 ^ s8 ^ s13 ^ s18 ^ s23;
+    let c4 = s4 ^ s9 ^ s14 ^ s19 ^ s24;
+
+    let d0 = c4 ^ ((c1 << 1) | (c1 >> 63));
+    let d1 = c0 ^ ((c2 << 1) | (c2 >> 63));
+    let d2 = c1 ^ ((c3 << 1) | (c3 >> 63));
+    let d3 = c2 ^ ((c4 << 1) | (c4 >> 63));
+    let d4 = c3 ^ ((c0 << 1) | (c0 >> 63));
+
+    [
+        s0 ^ d0,
+        s1 ^ d1,
+        s2 ^ d2,
+        s3 ^ d3,
+        s4 ^ d4,
+        s5 ^ d0,
+        s6 ^ d1,
+        s7 ^ d2,
+        s8 ^ d3,
+        s9 ^ d4,
+        s10 ^ d0,
+        s11 ^ d1,
+        s12 ^ d2,
+        s13 ^ d3,
+        s14 ^ d4,
+        s15 ^ d0,
+        s16 ^ d1,
+        s17 ^ d2,
+        s18 ^ d3,
+        s19 ^ d4,
+        s20 ^ d0,
+        s21 ^ d1,
+        s22 ^ d2,
+        s23 ^ d3,
+        s24 ^ d4,
+    ]
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    clippy::manual_rotate,
+    reason = "inlined into keccak_f; explicit shifts match Keccak.lean and stay in pure BinOp MIR for Anneal"
+)]
+pub const fn keccak_rho_pi(s: State) -> State {
+    let [
+        s0,
+        s1,
+        s2,
+        s3,
+        s4,
+        s5,
+        s6,
+        s7,
+        s8,
+        s9,
+        s10,
+        s11,
+        s12,
+        s13,
+        s14,
+        s15,
+        s16,
+        s17,
+        s18,
+        s19,
+        s20,
+        s21,
+        s22,
+        s23,
+        s24,
+    ] = s;
+
+    [
+        s0,
+        (s6 << 44) | (s6 >> 20),
+        (s12 << 43) | (s12 >> 21),
+        (s18 << 21) | (s18 >> 43),
+        (s24 << 14) | (s24 >> 50),
+        (s3 << 28) | (s3 >> 36),
+        (s9 << 20) | (s9 >> 44),
+        (s10 << 3) | (s10 >> 61),
+        (s16 << 45) | (s16 >> 19),
+        (s22 << 61) | (s22 >> 3),
+        (s1 << 1) | (s1 >> 63),
+        (s7 << 6) | (s7 >> 58),
+        (s13 << 25) | (s13 >> 39),
+        (s19 << 8) | (s19 >> 56),
+        (s20 << 18) | (s20 >> 46),
+        (s4 << 27) | (s4 >> 37),
+        (s5 << 36) | (s5 >> 28),
+        (s11 << 10) | (s11 >> 54),
+        (s17 << 15) | (s17 >> 49),
+        (s23 << 56) | (s23 >> 8),
+        (s2 << 62) | (s2 >> 2),
+        (s8 << 55) | (s8 >> 9),
+        (s14 << 39) | (s14 >> 25),
+        (s15 << 41) | (s15 >> 23),
+        (s21 << 2) | (s21 >> 62),
+    ]
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into keccak_f to keep all 25 lanes in registers"
+)]
+pub const fn keccak_chi_iota(b: State, rc: u64) -> State {
+    let [
+        b0,
+        b1,
+        b2,
+        b3,
+        b4,
+        b5,
+        b6,
+        b7,
+        b8,
+        b9,
+        b10,
+        b11,
+        b12,
+        b13,
+        b14,
+        b15,
+        b16,
+        b17,
+        b18,
+        b19,
+        b20,
+        b21,
+        b22,
+        b23,
+        b24,
+    ] = b;
+
+    [
+        (b0 ^ (!b1 & b2)) ^ rc,
+        b1 ^ (!b2 & b3),
+        b2 ^ (!b3 & b4),
+        b3 ^ (!b4 & b0),
+        b4 ^ (!b0 & b1),
+        b5 ^ (!b6 & b7),
+        b6 ^ (!b7 & b8),
+        b7 ^ (!b8 & b9),
+        b8 ^ (!b9 & b5),
+        b9 ^ (!b5 & b6),
+        b10 ^ (!b11 & b12),
+        b11 ^ (!b12 & b13),
+        b12 ^ (!b13 & b14),
+        b13 ^ (!b14 & b10),
+        b14 ^ (!b10 & b11),
+        b15 ^ (!b16 & b17),
+        b16 ^ (!b17 & b18),
+        b17 ^ (!b18 & b19),
+        b18 ^ (!b19 & b15),
+        b19 ^ (!b15 & b16),
+        b20 ^ (!b21 & b22),
+        b21 ^ (!b22 & b23),
+        b22 ^ (!b23 & b24),
+        b23 ^ (!b24 & b20),
+        b24 ^ (!b20 & b21),
+    ]
+}
+
+#[inline(always)]
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into keccak_f to keep all 25 lanes in registers"
+)]
+pub const fn keccak_round(s: State, rc: u64) -> State {
+    keccak_chi_iota(keccak_rho_pi(keccak_theta(s)), rc)
+}
+
+// Kept out-of-line with inlined round steps so all 25 lanes stay in registers across feature sets.
 #[inline(never)]
-fn keccak_f(state: &mut State) {
+pub const fn keccak_f(state: &mut State) {
     let mut s = *state;
-    for &rc in &RC {
-        let c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20];
-        let c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21];
-        let c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22];
-        let c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23];
-        let c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24];
-
-        let d0 = c4 ^ c1.rotate_left(1);
-        s[0] ^= d0;
-        s[5] ^= d0;
-        s[10] ^= d0;
-        s[15] ^= d0;
-        s[20] ^= d0;
-
-        let d1 = c0 ^ c2.rotate_left(1);
-        s[1] ^= d1;
-        s[6] ^= d1;
-        s[11] ^= d1;
-        s[16] ^= d1;
-        s[21] ^= d1;
-
-        let d2 = c1 ^ c3.rotate_left(1);
-        s[2] ^= d2;
-        s[7] ^= d2;
-        s[12] ^= d2;
-        s[17] ^= d2;
-        s[22] ^= d2;
-
-        let d3 = c2 ^ c4.rotate_left(1);
-        s[3] ^= d3;
-        s[8] ^= d3;
-        s[13] ^= d3;
-        s[18] ^= d3;
-        s[23] ^= d3;
-
-        let d4 = c3 ^ c0.rotate_left(1);
-        s[4] ^= d4;
-        s[9] ^= d4;
-        s[14] ^= d4;
-        s[19] ^= d4;
-        s[24] ^= d4;
-
-        let t = s[1];
-        s[1] = s[6].rotate_left(44);
-        s[6] = s[9].rotate_left(20);
-        s[9] = s[22].rotate_left(61);
-        s[22] = s[14].rotate_left(39);
-        s[14] = s[20].rotate_left(18);
-        s[20] = s[2].rotate_left(62);
-        s[2] = s[12].rotate_left(43);
-        s[12] = s[13].rotate_left(25);
-        s[13] = s[19].rotate_left(8);
-        s[19] = s[23].rotate_left(56);
-        s[23] = s[15].rotate_left(41);
-        s[15] = s[4].rotate_left(27);
-        s[4] = s[24].rotate_left(14);
-        s[24] = s[21].rotate_left(2);
-        s[21] = s[8].rotate_left(55);
-        s[8] = s[16].rotate_left(45);
-        s[16] = s[5].rotate_left(36);
-        s[5] = s[3].rotate_left(28);
-        s[3] = s[18].rotate_left(21);
-        s[18] = s[17].rotate_left(15);
-        s[17] = s[11].rotate_left(10);
-        s[11] = s[7].rotate_left(6);
-        s[7] = s[10].rotate_left(3);
-        s[10] = t.rotate_left(1);
-
-        for row in [0, 5, 10, 15, 20] {
-            let (a0, a1) = (s[row], s[row + 1]);
-            s[row] = a0 ^ (!a1 & s[row + 2]);
-            s[row + 1] = a1 ^ (!s[row + 2] & s[row + 3]);
-            s[row + 2] ^= !s[row + 3] & s[row + 4];
-            s[row + 3] ^= !s[row + 4] & a0;
-            s[row + 4] ^= !a0 & a1;
-        }
-
-        s[0] ^= rc;
+    let mut round = 0;
+    while round < 24 {
+        s = keccak_round(s, keccak_rc(round));
+        round += 1;
     }
     *state = s;
 }
 
 #[inline]
-fn xor_block(state: &mut State, block: &[u8; RATE]) {
-    for (lane, chunk) in state[..RATE_LANES].iter_mut().zip(block.as_chunks::<8>().0) {
-        *lane ^= u64::from_le_bytes(*chunk);
+pub const fn xor_block(state: &mut [u64], block: &[u8]) {
+    let mut i = 0;
+    while i < 17 && i < state.len() && 8 * i + 7 < block.len() {
+        let off = 8 * i;
+        let lane = u64::from_le_bytes([
+            block[off],
+            block[off + 1],
+            block[off + 2],
+            block[off + 3],
+            block[off + 4],
+            block[off + 5],
+            block[off + 6],
+            block[off + 7],
+        ]);
+        state[i] ^= lane;
+        i += 1;
     }
 }
 
 #[inline]
-fn squeeze_block(state: &State, out: &mut [u8]) {
-    let (chunks, rem) = out.as_chunks_mut::<8>();
-    for (chunk, &lane) in chunks.iter_mut().zip(state) {
-        *chunk = lane.to_le_bytes();
+pub const fn squeeze_block_at(state: &[u64], out: &mut [u8], offset: usize) {
+    if offset < out.len() {
+        let avail = out.len() - offset;
+        let mut i = 0;
+        while i < RATE && i < avail && i / 8 < state.len() {
+            let lane = state[i / 8];
+            let shift = 8 * (i % 8);
+            #[allow(clippy::cast_possible_truncation, reason = "extracting one byte from a 64-bit lane")]
+            {
+                out[offset + i] = (lane >> shift) as u8;
+            }
+            i += 1;
+        }
     }
-    if !rem.is_empty() {
-        rem.copy_from_slice(&state[chunks.len()].to_le_bytes()[..rem.len()]);
+}
+
+#[inline]
+const fn copy_into(dst: &mut [u8], offset: usize, src: &[u8]) {
+    if offset <= dst.len() {
+        let avail = dst.len() - offset;
+        let mut i = 0;
+        while i < src.len() && i < avail {
+            dst[offset + i] = src[i];
+            i += 1;
+        }
+    }
+}
+
+pub struct Sponge {
+    state: State,
+    block: [u8; RATE],
+    at: usize,
+}
+
+impl Sponge {
+    pub const fn new() -> Self {
+        Self {
+            state: [0; 25],
+            block: [0; RATE],
+            at: 0,
+        }
+    }
+
+    pub const fn absorb(&mut self, data: &[u8]) {
+        let mut i = 0;
+        while i < data.len() {
+            if self.at >= RATE {
+                self.at = 0;
+            }
+            self.block[self.at] = data[i];
+            self.at += 1;
+            if self.at == RATE {
+                xor_block(&mut self.state, &self.block);
+                keccak_f(&mut self.state);
+                self.at = 0;
+            }
+            i += 1;
+        }
+    }
+
+    #[cfg_attr(
+        not(feature = "signing"),
+        allow(
+            clippy::missing_const_for_fn,
+            reason = "calls zeroize when signing feature is enabled"
+        )
+    )]
+    pub fn finalize(mut self, suffix: u8, out: &mut [u8]) {
+        if self.at >= RATE {
+            self.at = 0;
+        }
+        let mut i = self.at;
+        while i < RATE {
+            self.block[i] = 0;
+            i += 1;
+        }
+        self.block[self.at] ^= suffix;
+        self.block[RATE - 1] ^= 0x80;
+        xor_block(&mut self.state, &self.block);
+        let mut offset = 0;
+        while offset < out.len() {
+            keccak_f(&mut self.state);
+            squeeze_block_at(&self.state, out, offset);
+            if out.len() - offset <= RATE {
+                break;
+            }
+            offset += RATE;
+        }
+        // The seed passes through here and Keccak-f is invertible; wipe both buffers.
+        #[cfg(feature = "signing")]
+        {
+            zeroize::Zeroize::zeroize(&mut self.block);
+            zeroize::Zeroize::zeroize(&mut self.state);
+        }
     }
 }
 
 // Out-of-line so the rare multi-block path does not bloat single-block callers.
 #[inline(never)]
-fn sponge(suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
-    let mut state: State = [0; 25];
-    let mut block = [0; RATE];
-    let mut at = 0;
-    for mut part in parts.iter().copied() {
-        while !part.is_empty() {
-            let (now, later) = part.split_at(part.len().min(RATE - at));
-            block[at..at + now.len()].copy_from_slice(now);
-            (at, part) = (at + now.len(), later);
-            if at == RATE {
-                xor_block(&mut state, &block);
-                keccak_f(&mut state);
-                at = 0;
-            }
-        }
-    }
-    block[at..].fill(0);
-    block[at] ^= suffix;
-    block[RATE - 1] ^= 0x80;
-    xor_block(&mut state, &block);
-    for out_block in out.chunks_mut(RATE) {
-        keccak_f(&mut state);
-        squeeze_block(&state, out_block);
-    }
-    // The seed passes through here and Keccak-f is invertible; wipe both buffers.
-    #[cfg(feature = "signing")]
-    {
-        zeroize::Zeroize::zeroize(&mut block);
-        zeroize::Zeroize::zeroize(&mut state);
-    }
+fn keccak256_th_slow(p: &Hash, adrs: &Adrs, x: &[u8]) -> Hash {
+    let mut sponge = Sponge::new();
+    sponge.absorb(p);
+    sponge.absorb(adrs);
+    sponge.absorb(x);
+    let mut out = [0_u8; N];
+    sponge.finalize(0x01, &mut out);
+    out
 }
 
 #[inline]
-pub fn keccak256<const L: usize>(parts: &[&[u8]]) -> [u8; L] {
-    const { assert!(L <= 32) };
-    let mut total = 0_usize;
-    for part in parts {
-        total = total.saturating_add(part.len());
-    }
-    if total < RATE {
-        let mut block = [0; RATE];
-        let mut at = 0;
-        for part in parts {
-            block[at..at + part.len()].copy_from_slice(part);
-            at += part.len();
-        }
-        block[at] = 0x01;
+pub fn keccak256_th(p: &Hash, adrs: &Adrs, x: &[u8]) -> Hash {
+    if x.len() < RATE - N - 22 {
+        let mut block = [0_u8; RATE];
+        copy_into(&mut block, 0, p);
+        copy_into(&mut block, N, adrs);
+        copy_into(&mut block, N + 22, x);
+        block[N + 22 + x.len()] = 0x01;
         block[RATE - 1] |= 0x80;
         let mut state: State = [0; 25];
         xor_block(&mut state, &block);
         keccak_f(&mut state);
-        let mut out = [0; L];
-        squeeze_block(&state, &mut out);
+        let mut out = [0_u8; N];
+        squeeze_block_at(&state, &mut out, 0);
         out
     } else {
-        let mut out = [0; L];
-        sponge(0x01, parts, &mut out);
-        out
+        keccak256_th_slow(p, adrs, x)
     }
 }
 
-#[cfg_attr(
-    not(feature = "signing"),
-    allow(dead_code, reason = "only used by the signer to derive secrets")
-)]
-pub fn shake256(parts: &[&[u8]], out: &mut [u8]) {
-    sponge(0x1f, parts, out);
+#[inline]
+pub const fn keccak256_encoding(p: &Hash, adrs: &Adrs, m: &Hash, counter: [u8; 4]) -> Hash {
+    let mut block = [0_u8; RATE];
+    copy_into(&mut block, 0, p);
+    copy_into(&mut block, N, adrs);
+    copy_into(&mut block, N + 22, m);
+    copy_into(&mut block, N + 22 + N, &counter);
+    block[N + 22 + N + 4] = 0x01;
+    block[RATE - 1] |= 0x80;
+    let mut state: State = [0; 25];
+    xor_block(&mut state, &block);
+    keccak_f(&mut state);
+    let mut out = [0_u8; N];
+    squeeze_block_at(&state, &mut out, 0);
+    out
+}
+
+#[inline]
+pub const fn keccak256_digest(r: &Hash, p: &Hash, root: &Hash, frame: &[u8; 42], m: &[u8; MESSAGE_LEN]) -> [u8; 24] {
+    let mut block = [0_u8; RATE];
+    copy_into(&mut block, 0, r);
+    copy_into(&mut block, N, p);
+    copy_into(&mut block, 2 * N, root);
+    copy_into(&mut block, 3 * N, frame);
+    copy_into(&mut block, 3 * N + 42, m);
+    block[3 * N + 42 + MESSAGE_LEN] = 0x01;
+    block[RATE - 1] |= 0x80;
+    let mut state: State = [0; 25];
+    xor_block(&mut state, &block);
+    keccak_f(&mut state);
+    let mut out = [0_u8; 24];
+    squeeze_block_at(&state, &mut out, 0);
+    out
+}
+
+#[cfg(feature = "signing")]
+pub fn keccak256_prf(prf: &[u8; 32], p: &Hash, frame: &[u8; 42], m: &[u8; MESSAGE_LEN]) -> Hash {
+    let mut sponge = Sponge::new();
+    sponge.absorb(prf);
+    sponge.absorb(p);
+    sponge.absorb(frame);
+    sponge.absorb(m);
+    let mut out = [0_u8; N];
+    sponge.finalize(0x01, &mut out);
+    out
+}
+
+#[cfg(feature = "signing")]
+pub fn shake256_3(a: &[u8], b: &[u8], c: &[u8], out: &mut [u8]) {
+    let mut sponge = Sponge::new();
+    sponge.absorb(a);
+    sponge.absorb(b);
+    sponge.absorb(c);
+    sponge.finalize(0x1f, out);
+}
+
+#[cfg(feature = "signing")]
+pub fn shake256_keys(tag: &[u8; 11], b: u8, adrs: &Adrs, seed: &[u8; 32], out: &mut [u8]) {
+    let mut sponge = Sponge::new();
+    sponge.absorb(tag);
+    sponge.absorb(&[0; 6]);
+    sponge.absorb(&[b]);
+    sponge.absorb(adrs);
+    sponge.absorb(seed);
+    sponge.finalize(0x1f, out);
 }
 
 // Width >= 4 prevents LLVM from unrolling `0..W` before auto-vectorizing `keccak_f_batch`.
@@ -328,6 +636,24 @@ mod tests {
 
     use super::*;
 
+    fn keccak256<const L: usize>(parts: &[&[u8]]) -> [u8; L] {
+        let mut sponge = Sponge::new();
+        for part in parts {
+            sponge.absorb(part);
+        }
+        let mut out = [0; L];
+        sponge.finalize(0x01, &mut out);
+        out
+    }
+
+    fn shake256(parts: &[&[u8]], out: &mut [u8]) {
+        let mut sponge = Sponge::new();
+        for part in parts {
+            sponge.absorb(part);
+        }
+        sponge.finalize(0x1f, out);
+    }
+
     #[allow(clippy::cast_possible_truncation, reason = "modulo 256")]
     fn ramp<const L: usize>() -> [u8; L] {
         array::from_fn(|i| i as u8)
@@ -402,6 +728,42 @@ mod tests {
     fn a_prefix_of_the_output_is_the_output_of_a_shorter_read() {
         let whole: [u8; 32] = keccak256(&[b"abc"]);
         assert_eq!(keccak256::<18>(&[b"abc"]), whole[..18]);
+    }
+
+    #[test]
+    fn specialized_keccak256_matches_sponge() {
+        let p = ramp::<N>();
+        let adrs = ramp::<22>();
+        let m = ramp::<N>();
+        let r = ramp::<N>();
+        let root = ramp::<N>();
+        let frame = ramp::<42>();
+        let msg = ramp::<MESSAGE_LEN>();
+        let counter = [1, 2, 3, 4];
+        assert_eq!(
+            keccak256_th(&p, &adrs, &ramp::<18>()),
+            keccak256::<N>(&[&p, &adrs, &ramp::<18>()])
+        );
+        assert_eq!(
+            keccak256_th(&p, &adrs, &ramp::<95>()),
+            keccak256::<N>(&[&p, &adrs, &ramp::<95>()])
+        );
+        assert_eq!(
+            keccak256_th(&p, &adrs, &ramp::<96>()),
+            keccak256::<N>(&[&p, &adrs, &ramp::<96>()])
+        );
+        assert_eq!(
+            keccak256_th(&p, &adrs, &ramp::<648>()),
+            keccak256::<N>(&[&p, &adrs, &ramp::<648>()])
+        );
+        assert_eq!(
+            keccak256_encoding(&p, &adrs, &m, counter),
+            keccak256::<N>(&[&p, &adrs, &m, &counter])
+        );
+        assert_eq!(
+            keccak256_digest(&r, &p, &root, &frame, &msg),
+            keccak256::<24>(&[&r, &p, &root, &frame, &msg])
+        );
     }
 
     #[cfg(feature = "signing")]

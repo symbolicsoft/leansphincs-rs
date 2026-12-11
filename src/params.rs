@@ -23,7 +23,7 @@ pub const SIGNATURE_LEN: usize = N + FORS_LEN + 3 * WOTS_LEN + (LAYERS[0] + LAYE
 #[cfg(feature = "signing")]
 pub const TAG: &[u8; 11] = b"leanSPHINCS";
 // FIPS 205 context framing: 0x00 || len(ctx) || ctx.
-pub const FRAME: &[u8; 42] = b"\x00\x28leanSPHINCS:n18:h5.5.18:k16a10w16v36T340";
+pub const FRAME: [u8; 42] = *b"\x00\x28leanSPHINCS:n18:h5.5.18:k16a10w16v36T340";
 
 const _: () = assert!(V * 4 == N * 8 && W == 1 << 4);
 const _: () = assert!(usize::BITS >= 32); // hypertree leaf indices are 28 bits
