@@ -1,3 +1,5 @@
+#![allow(clippy::chunks_exact_to_as_chunks, reason = "Aeneas lacks as_chunks")]
+
 use crate::Error;
 use crate::hash::{CHAIN, ENCODING, FORS_ROOTS, FORS_TREE, Hash, Position, TREE, WOTS_PK, adrs, th};
 use crate::keccak::keccak256;
@@ -5,13 +7,45 @@ use crate::params::{
     A, FORS_LEN, FRAME, K, LAYERS, MESSAGE_LEN, N, OPENING_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN, T, V, W, WOTS_LEN,
 };
 
-pub fn chain(at: Position, i: usize, value: Hash, start: usize, stop: usize) -> Hash {
-    (start..stop).fold(value, |value, j| at.th(CHAIN, i, j, &value))
+// Aeneas does not model `?` on Option yet. Expand it to an ordinary match.
+macro_rules! try_some {
+    ($expr:expr) => {
+        match $expr {
+            Some(value) => value,
+            None => return None,
+        }
+    };
+}
+
+// Aeneas lacks `split_first_chunk` and `as_chunks`. Callers use `split_at` or
+// `chunks_exact` to supply exactly L bytes, which we copy into an array here.
+fn read<const L: usize>(bytes: &[u8]) -> [u8; L] {
+    let mut out = [0; L];
+    out.copy_from_slice(bytes);
+    out
+}
+
+pub fn chain(at: Position, i: usize, mut value: Hash, mut start: usize, stop: usize) -> Hash {
+    // Aeneas cannot translate `(start..stop).fold(...)` yet.
+    while start < stop {
+        value = at.th(CHAIN, i, start, &value);
+        start += 1;
+    }
+    value
+}
+
+// Aeneas models iteration over a borrowed slice but lacks `Iterator::sum`.
+fn sum(values: &[usize]) -> usize {
+    let mut total = 0;
+    for &value in values {
+        total += value;
+    }
+    total
 }
 
 pub fn digits_from_hash(h: &Hash) -> Option<[usize; V]> {
     let x: [usize; V] = core::array::from_fn(|i| usize::from((h[i / 2] >> (4 - 4 * (i % 2))) & 15));
-    (x.iter().sum::<usize>() == T).then_some(x)
+    if sum(&x) == T { Some(x) } else { None }
 }
 
 pub fn digits(at: Position, m: &Hash, counter: [u8; 4]) -> Option<[usize; V]> {
@@ -19,60 +53,79 @@ pub fn digits(at: Position, m: &Hash, counter: [u8; 4]) -> Option<[usize; V]> {
     digits_from_hash(&h)
 }
 
-pub fn wots_pk_from_sig(at: Position, m: &Hash, sig: &[u8; WOTS_LEN]) -> Option<Hash> {
-    let (counter, values) = sig.split_first_chunk()?;
-    let x = digits(at, m, *counter)?;
-    let mut ends = [[0; N]; V];
-    for (i, (end, value)) in ends.iter_mut().zip(values.as_chunks().0).enumerate() {
-        *end = chain(at, i, *value, x[i], W - 1);
+pub fn wots_pk_from_sig(at: Position, m: &Hash, sig: &[u8]) -> Option<Hash> {
+    let (counter, values) = sig.split_at(4);
+    let x = try_some!(digits(at, m, read(counter)));
+    // Keep WOTS ends, Merkle children and FORS roots flat because Aeneas lacks `as_flattened`.
+    let mut ends = [0; V * N];
+    for (i, value) in values.chunks_exact(N).enumerate() {
+        let end = chain(at, i, read(value), x[i], W - 1);
+        ends[i * N..i * N + N].copy_from_slice(&end);
     }
-    Some(at.th(WOTS_PK, 0, 0, ends.as_flattened()))
+    Some(at.th(WOTS_PK, 0, 0, &ends))
 }
 
 pub fn tree_node(p: &Hash, layer: usize, tree: usize) -> impl Fn(usize, usize, &[u8]) -> Hash {
     move |z, i, x| th(p, &adrs(layer, tree, TREE, 0, z, i), x)
 }
 
-pub fn climb(node: impl Fn(usize, usize, &[u8]) -> Hash, value: Hash, index: usize, path: &[u8]) -> Hash {
-    path.as_chunks().0.iter().zip(1..).fold(value, |value, (sibling, z)| {
-        let children = if (index >> (z - 1)) & 1 == 0 {
-            [value, *sibling]
+pub fn climb(node: impl Fn(usize, usize, &[u8]) -> Hash, mut value: Hash, index: usize, path: &[u8]) -> Hash {
+    for (level, sibling) in path.chunks_exact(N).enumerate() {
+        let sibling: Hash = read(sibling);
+        let (left, right) = if (index >> level) & 1 == 0 {
+            (value, sibling)
         } else {
-            [*sibling, value]
+            (sibling, value)
         };
-        node(z, index >> z, children.as_flattened())
-    })
+        let mut children = [0; 2 * N];
+        children[..N].copy_from_slice(&left);
+        children[N..].copy_from_slice(&right);
+        let z = level + 1;
+        value = node(z, index >> z, &children);
+    }
+    value
 }
 
 pub fn fors_node(at: Position, c: usize) -> impl Fn(usize, usize, &[u8]) -> Hash {
     move |z, i, x| at.th(FORS_TREE, z, (c << (A - z)) + i, x)
 }
 
-pub fn fors_pk_from_sig(at: Position, indices: &[usize; K], sig: &[u8; FORS_LEN]) -> Hash {
-    let mut roots = [[0; N]; K];
-    let openings = sig.as_chunks::<OPENING_LEN>().0;
-    for (c, ((root, opening), &s)) in roots.iter_mut().zip(openings).zip(indices).enumerate() {
+pub fn fors_pk_from_sig(at: Position, indices: &[usize; K], sig: &[u8]) -> Hash {
+    let mut roots = [0; K * N];
+    for (c, opening) in sig.chunks_exact(OPENING_LEN).enumerate() {
         let node = fors_node(at, c);
+        let s = indices[c];
         let (secret, path) = opening.split_at(N);
-        *root = climb(&node, node(0, s, secret), s, path);
+        let leaf = node(0, s, secret);
+        let root = climb(node, leaf, s, path);
+        roots[c * N..c * N + N].copy_from_slice(&root);
     }
-    at.th(FORS_ROOTS, 0, 0, roots.as_flattened())
+    at.th(FORS_ROOTS, 0, 0, &roots)
+}
+
+// Read bits MSB first with the same explicit loop as `chain` because Aeneas
+// cannot translate a range followed by `fold`.
+fn bits(d: &[u8; 27], from: usize, count: usize) -> usize {
+    let mut n = 0;
+    let mut i = from;
+    while i < from + count {
+        n = (n << 1) | usize::from((d[i / 8] >> (7 - i % 8)) & 1);
+        i += 1;
+    }
+    n
 }
 
 // FIPS 205 byte-aligned layout: bytes 0..22 FORS indices, 22..26 low 25 bits (tree), 26 low 5 bits (leaf).
 pub fn digest(r: &Hash, p: &Hash, root: &Hash, m: &[u8; MESSAGE_LEN]) -> (usize, [usize; K]) {
     let d: [u8; 27] = keccak256(&[r, p, root, FRAME, m]);
-    let bits = |from: usize, count: usize| {
-        (from..from + count).fold(0, |n, i| (n << 1) | usize::from((d[i / 8] >> (7 - i % 8)) & 1))
-    };
     (
-        (bits(183, 25) << 5) | bits(211, 5),
-        core::array::from_fn(|c| bits(A * c, A)),
+        (bits(&d, 183, 25) << 5) | bits(&d, 211, 5),
+        core::array::from_fn(|c| bits(&d, A * c, A)),
     )
 }
 
 pub fn position(p: &Hash, index: usize, layer: usize) -> Position<'_> {
-    let e = index >> LAYERS[..layer].iter().sum::<usize>();
+    let e = index >> sum(&LAYERS[..layer]);
     Position {
         p,
         layer,
@@ -124,16 +177,18 @@ impl VerifyingKey {
     }
 
     fn root_from_sig(&self, message: &[u8; MESSAGE_LEN], signature: &[u8; SIGNATURE_LEN]) -> Option<Hash> {
-        let (r, rest) = signature.split_first_chunk()?;
-        let (fors, mut rest) = rest.split_first_chunk()?;
-        let (index, indices) = digest(r, &self.p, &self.root, message);
+        // Aeneas lacks `split_first_chunk` and `split_at_checked`. The Lean proof
+        // checks that each split stays within the fixed-size signature.
+        let (r, rest) = signature.split_at(N);
+        let (fors, mut rest) = rest.split_at(FORS_LEN);
+        let (index, indices) = digest(&read(r), &self.p, &self.root, message);
         let mut m = fors_pk_from_sig(position(&self.p, index, 0), &indices, fors);
-        for (layer, height) in LAYERS.into_iter().enumerate() {
+        for (layer, &height) in LAYERS.iter().enumerate() {
             let at = position(&self.p, index, layer);
-            let (wots, path) = rest.split_first_chunk()?;
-            let (path, next) = path.split_at_checked(height * N)?;
+            let (wots, path) = rest.split_at(WOTS_LEN);
+            let (path, next) = path.split_at(height * N);
             let node = tree_node(at.p, at.layer, at.tree);
-            m = climb(node, wots_pk_from_sig(at, &m, wots)?, at.leaf, path);
+            m = climb(node, try_some!(wots_pk_from_sig(at, &m, wots)), at.leaf, path);
             rest = next;
         }
         Some(m)

@@ -86,7 +86,7 @@ fn keccak_f(state: &mut State) {
         s[7] = s[10].rotate_left(3);
         s[10] = t.rotate_left(1);
 
-        for row in [0, 5, 10, 15, 20] {
+        for &row in &[0, 5, 10, 15, 20] {
             let (a0, a1) = (s[row], s[row + 1]);
             s[row] = a0 ^ (!a1 & s[row + 2]);
             s[row + 1] = a1 ^ (!s[row + 2] & s[row + 3]);
@@ -100,31 +100,40 @@ fn keccak_f(state: &mut State) {
     *state = s;
 }
 
+// Both block operations index lanes explicitly because Aeneas lacks
+// `as_chunks` and `as_chunks_mut`.
 #[inline]
 fn xor_block(state: &mut State, block: &[u8; RATE]) {
-    for (lane, chunk) in state[..RATE_LANES].iter_mut().zip(block.as_chunks::<8>().0) {
-        *lane ^= u64::from_le_bytes(*chunk);
+    let mut i = 0;
+    while i < RATE_LANES {
+        let mut lane = [0; 8];
+        lane.copy_from_slice(&block[i * 8..i * 8 + 8]);
+        state[i] ^= u64::from_le_bytes(lane);
+        i += 1;
     }
 }
 
 #[inline]
 fn squeeze_block(state: &State, out: &mut [u8]) {
-    let (chunks, rem) = out.as_chunks_mut::<8>();
-    for (chunk, &lane) in chunks.iter_mut().zip(state) {
-        *chunk = lane.to_le_bytes();
+    let mut i = 0;
+    while i < out.len() / 8 {
+        out[i * 8..i * 8 + 8].copy_from_slice(&state[i].to_le_bytes());
+        i += 1;
     }
-    if !rem.is_empty() {
-        rem.copy_from_slice(&state[chunks.len()].to_le_bytes()[..rem.len()]);
+    let rem = out.len() % 8;
+    if rem != 0 {
+        out[i * 8..].copy_from_slice(&state[i].to_le_bytes()[..rem]);
     }
 }
 
 // Out-of-line so the rare multi-block path does not bloat single-block callers.
 #[inline(never)]
-fn sponge(suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
+fn sponge<'a>(suffix: u8, parts: &[impl Copy + Into<&'a [u8]>], mut out: &mut [u8]) {
     let mut state: State = [0; 25];
     let mut block = [0; RATE];
     let mut at = 0;
-    for mut part in parts.iter().copied() {
+    for &part in parts {
+        let mut part = part.into();
         while !part.is_empty() {
             let (now, later) = part.split_at(part.len().min(RATE - at));
             block[at..at + now.len()].copy_from_slice(now);
@@ -140,9 +149,12 @@ fn sponge(suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
     block[at] ^= suffix;
     block[RATE - 1] ^= 0x80;
     xor_block(&mut state, &block);
-    for out_block in out.chunks_mut(RATE) {
+    // Aeneas models `split_at_mut` but lacks `chunks_mut`.
+    while !out.is_empty() {
+        let (out_block, rest) = out.split_at_mut(out.len().min(RATE));
         keccak_f(&mut state);
         squeeze_block(&state, out_block);
+        out = rest;
     }
     // The seed passes through here and Keccak-f is invertible; wipe both buffers.
     #[cfg(feature = "signing")]
@@ -155,14 +167,23 @@ fn sponge(suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
 #[inline]
 pub fn keccak256<const L: usize>(parts: &[&[u8]]) -> [u8; L] {
     const { assert!(L <= 32) };
+    keccak256_parts(parts)
+}
+
+// Aeneas cannot iterate over nested borrows. Keep the loops generic here
+// and in sponge so callers can still pass a slice of byte slices.
+#[inline]
+fn keccak256_parts<'a, const L: usize>(parts: &[impl Copy + Into<&'a [u8]>]) -> [u8; L] {
     let mut total = 0_usize;
-    for part in parts {
+    for &part in parts {
+        let part = part.into();
         total = total.saturating_add(part.len());
     }
     if total < RATE {
         let mut block = [0; RATE];
         let mut at = 0;
-        for part in parts {
+        for &part in parts {
+            let part = part.into();
             block[at..at + part.len()].copy_from_slice(part);
             at += part.len();
         }
@@ -389,6 +410,12 @@ mod tests {
 
     #[test]
     fn parts_are_concatenated() {
+        assert_eq!(keccak256::<32>(&[]), keccak256::<32>(&[b""]));
+        assert_eq!(
+            keccak256::<32>(&[b"a", b"b", b"", b"c", b"d", b"ef"]),
+            keccak256::<32>(&[b"abcdef"])
+        );
+
         let message = ramp::<300>();
         let whole: [u8; 32] = keccak256(&[&message]);
         for cuts in [[0, 0, 300], [1, 136, 137], [135, 136, 272], [100, 100, 299]] {

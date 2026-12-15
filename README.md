@@ -180,6 +180,15 @@ verifications byte for byte across all feature builds.
 This crate follows `formal/Scheme/Spec.lean` at commit
 [`27c690a`](https://github.com/ethereum/lean-sphincs/commit/27c690a43fef4df2077002ab50bbbd0fd5c79f49).
 
+## Lean equivalence proofs
+
+[`Equivalence.verifier`](formal/Equivalence/Statements/Verifier.lean) proves that the Aeneas translation of
+`VerifyingKey::from_bytes` followed by `verify` terminates and agrees with upstream
+`Spec.verify` for every 40-byte public key, 40-byte message, and 6,772-byte signature.
+The proof covers acceptance, rejection, and the concrete Keccak-256 implementation.
+It targets the verifier built with `--no-default-features`. Signing and key generation
+are outside its scope. See [proof setup and assumptions](formal/README.md) to run `make proof`.
+
 ## Code layout
 
 | File             | Contents                                                              |

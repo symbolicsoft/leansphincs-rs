@@ -28,9 +28,10 @@ pub fn adrs(layer: usize, tree: usize, typ: u8, keypair: usize, word2: usize, wo
     adrs[0] = layer as u8;
     adrs[1..9].copy_from_slice(&(tree as u64).to_be_bytes());
     adrs[9] = typ;
-    for (bytes, word) in adrs[10..].as_chunks_mut().0.iter_mut().zip([keypair, word2, word3]) {
-        *bytes = (word as u32).to_be_bytes();
-    }
+    // Write the three words separately because Aeneas lacks `as_chunks_mut`.
+    adrs[10..14].copy_from_slice(&(keypair as u32).to_be_bytes());
+    adrs[14..18].copy_from_slice(&(word2 as u32).to_be_bytes());
+    adrs[18..22].copy_from_slice(&(word3 as u32).to_be_bytes());
     adrs
 }
 

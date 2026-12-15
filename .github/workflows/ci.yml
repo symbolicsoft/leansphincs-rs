@@ -123,6 +123,64 @@ jobs:
       - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests --no-default-features --features signing
       - run: cargo test --locked --target s390x-unknown-linux-gnu --lib --tests --no-default-features
 
+  # Regenerate on every CI run, including changes to Cargo inputs and the extraction script.
+  aeneas:
+    name: Aeneas verifier model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Aeneas and its matching Charon
+        working-directory: ${{ runner.temp }}
+        env:
+          RELEASE: nightly-2026.12.12-b89ab1e
+          SHA256: acb55c886c4a2619a37b00efa012c93d07e8b23edc1f3fc43c50a3d2fa121f52
+        run: |
+          curl -fsSL --retry 3 -o aeneas.tar.gz \
+            "https://github.com/AeneasVerif/aeneas/releases/download/$RELEASE/aeneas-linux-x86_64.tar.gz"
+          echo "$SHA256  aeneas.tar.gz" | sha256sum --check
+          mkdir aeneas
+          tar -xzf aeneas.tar.gz -C aeneas
+          echo "$PWD/aeneas" >> "$GITHUB_PATH"
+      - name: Compare regenerated Lean with formal/Generated.lean
+        run: ./formal/extract.sh --check
+
+  # Give Lean and Mathlib their own disk budget, separate from Charon's Rust nightly.
+  lean:
+    name: Lean verifier equivalence
+    needs: aeneas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: formal
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Elan
+        working-directory: ${{ runner.temp }}
+        env:
+          SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+        run: |
+          curl -fsSL --retry 3 -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "$SHA256  elan.tar.gz" | sha256sum --check
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      # Cache dependencies only. Always recompile Generated and the proofs, including the axiom check.
+      - uses: actions/cache@v6
+        id: dependencies
+        with:
+          path: formal/.lake/packages
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'formal/lake-manifest.json') }}
+      - name: Fetch Mathlib build artifacts
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        run: lake exe cache get
+      - name: Check end-to-end verifier equivalence
+        run: lake build
+      - name: Check formal build record
+        run: python3 scripts/built.py
+
   lint:
     name: fmt, clippy, and docs
     runs-on: ubuntu-latest
