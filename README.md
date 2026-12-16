@@ -73,6 +73,10 @@ signatures; use `Profile::signature_limit` to query the bound.
 | `signing` | yes     | `SigningKey` and `Profile`. Requires `alloc` and [`zeroize`](https://docs.rs/zeroize). |
 | `std`     | yes     | Parallel key generation across all available CPU cores. Implies `signing`.             |
 
+`batch-verify` is opt-in. It uses the portable eight-way Keccak path for WOTS+C
+verification without enabling signing or allocation. With this feature disabled,
+the scalar verifier is unchanged.
+
 Disable default features for `no_std` builds:
 
 ```toml

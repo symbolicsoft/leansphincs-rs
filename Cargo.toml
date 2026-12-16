@@ -16,6 +16,8 @@ default = ["std"]
 std = ["signing"]
 # Key generation and signing (requires `alloc`; verification does not).
 signing = ["dep:zeroize"]
+# Use the portable 8-lane Keccak for WOTS+C verification.
+batch-verify = []
 
 [dependencies]
 zeroize = { version = "1.8", default-features = false, optional = true }

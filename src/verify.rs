@@ -4,7 +4,10 @@ use crate::keccak::keccak256;
 use crate::params::{
     A, FORS_LEN, FRAME, K, LAYERS, MESSAGE_LEN, N, OPENING_LEN, PUBLIC_KEY_LEN, SIGNATURE_LEN, T, V, W, WOTS_LEN,
 };
+#[cfg(feature = "batch-verify")]
+use crate::{hash::th_batch, keccak::BATCH};
 
+#[cfg(any(feature = "signing", not(feature = "batch-verify")))]
 pub fn chain(at: Position, i: usize, value: Hash, start: usize, stop: usize) -> Hash {
     (start..stop).fold(value, |value, j| at.th(CHAIN, i, j, &value))
 }
@@ -19,6 +22,7 @@ pub fn digits(at: Position, m: &Hash, counter: [u8; 4]) -> Option<[usize; V]> {
     digits_from_hash(&h)
 }
 
+#[cfg(not(feature = "batch-verify"))]
 pub fn wots_pk_from_sig(at: Position, m: &Hash, sig: &[u8; WOTS_LEN]) -> Option<Hash> {
     let (counter, values) = sig.split_first_chunk()?;
     let x = digits(at, m, *counter)?;
@@ -26,6 +30,49 @@ pub fn wots_pk_from_sig(at: Position, m: &Hash, sig: &[u8; WOTS_LEN]) -> Option<
     for (i, (end, value)) in ends.iter_mut().zip(values.as_chunks().0).enumerate() {
         *end = chain(at, i, *value, x[i], W - 1);
     }
+    Some(at.th(WOTS_PK, 0, 0, ends.as_flattened()))
+}
+
+#[cfg(feature = "batch-verify")]
+fn scheduled_wots_ends(at: Position, x: &[usize; V], mut ends: [Hash; V]) -> [Hash; V] {
+    // Digit sum T is already validated by digits().  Each chain needs at
+    // most 15 out of 25 rounds; there are exactly 200 jobs.
+    const ROUNDS: usize = (V * (W - 1) - T) / BATCH;
+    const {
+        assert!((V * (W - 1) - T).is_multiple_of(BATCH));
+        assert!(W - 1 <= ROUNDS);
+    }
+    let mut jobs = [[0usize; BATCH]; ROUNDS];
+    let mut fill = [0usize; ROUNDS];
+    let mut round = 0;
+    for (i, start) in x.iter().copied().enumerate() {
+        for _ in start..W - 1 {
+            jobs[round][fill[round]] = i;
+            fill[round] += 1;
+            round += 1;
+            if round == ROUNDS {
+                round = 0;
+            }
+        }
+    }
+    let mut next = *x;
+    for ids in jobs {
+        let addresses = ids.map(|i| at.adrs(CHAIN, i, next[i]));
+        let inputs = ids.map(|i| ends[i]);
+        let outputs = th_batch(at.p, &addresses, &inputs);
+        for (i, value) in ids.into_iter().zip(outputs) {
+            ends[i] = value;
+            next[i] += 1;
+        }
+    }
+    ends
+}
+
+#[cfg(feature = "batch-verify")]
+pub fn wots_pk_from_sig(at: Position, m: &Hash, sig: &[u8; WOTS_LEN]) -> Option<Hash> {
+    let (counter, values) = sig.split_first_chunk()?;
+    let x = digits(at, m, *counter)?;
+    let ends = scheduled_wots_ends(at, &x, *values.as_chunks::<N>().0.first_chunk::<V>()?);
     Some(at.th(WOTS_PK, 0, 0, ends.as_flattened()))
 }
 

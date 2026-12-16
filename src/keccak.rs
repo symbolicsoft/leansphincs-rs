@@ -190,11 +190,11 @@ pub fn shake256(parts: &[&[u8]], out: &mut [u8]) {
 }
 
 // Width >= 4 prevents LLVM from unrolling `0..W` before auto-vectorizing `keccak_f_batch`.
-#[cfg(feature = "signing")]
+#[cfg(any(feature = "signing", feature = "batch-verify"))]
 pub const BATCH: usize = 8;
 
 // Transposed as `[[u64; W]; 25]` so LLVM auto-vectorizes the inner `0..W` loop.
-#[cfg(feature = "signing")]
+#[cfg(any(feature = "signing", feature = "batch-verify"))]
 #[inline(never)]
 fn keccak_f_batch<const W: usize>(states: &mut [[u64; W]; 25]) {
     for &rc in &RC {
@@ -274,7 +274,7 @@ fn keccak_f_batch<const W: usize>(states: &mut [[u64; W]; 25]) {
     }
 }
 
-#[cfg(feature = "signing")]
+#[cfg(any(feature = "signing", feature = "batch-verify"))]
 #[inline]
 pub fn keccak256_batch3<const W: usize, const A: usize, const B: usize, const C: usize, const L: usize>(
     a: &[u8; A],
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(keccak256::<20>(&[b"abc"]), whole[..20]);
     }
 
-    #[cfg(feature = "signing")]
+    #[cfg(any(feature = "signing", feature = "batch-verify"))]
     #[test]
     fn batched_keccak256_matches_scalar() {
         fn check<const W: usize, const A: usize, const B: usize, const C: usize>() {

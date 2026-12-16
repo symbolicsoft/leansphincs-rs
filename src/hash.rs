@@ -38,7 +38,7 @@ pub fn th(p: &Hash, adrs: &Adrs, x: &[u8]) -> Hash {
     keccak256(&[p, adrs, x])
 }
 
-#[cfg(feature = "signing")]
+#[cfg(any(feature = "signing", feature = "batch-verify"))]
 #[inline]
 pub fn th_batch<const W: usize, const M: usize>(p: &Hash, adrs: &[Adrs; W], x: &[[u8; M]; W]) -> [Hash; W] {
     crate::keccak::keccak256_batch3(p, adrs, x)
